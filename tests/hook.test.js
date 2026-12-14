@@ -8,7 +8,7 @@ const { test } = require("node:test");
 
 const app = process.env.CURSOR_APP || "/Applications/Cursor.app";
 const appRoot = path.join(app, "Contents/Resources/app");
-const { extractResponseSchema, generateResponseModule, loadResponseModule } = require("../schema.js");
+const { extractProto3Runtime, extractResponseSchema, generateResponseModule, loadResponseModule } = require("../schema.js");
 const generatedSchema = generateResponseModule(appRoot);
 const Response = loadResponseModule(generatedSchema);
 class RawBytesPreEncodedMessage {
@@ -197,4 +197,32 @@ test("schema extractor validates input format and dependencies", () => {
   assert.throws(() => extractResponseSchema("// no full schema"), /schema not found/);
   assert.throws(() => extractResponseSchema('R=P.makeMessageType("aiserver.v1.AvailableModelsResponse",()=>['), /Unterminated/);
   assert.throws(() => extractResponseSchema('R=P.makeMessageType("aiserver.v1.AvailableModelsResponse",()=>[{T:Missing}]);'), /dependency not found/);
+});
+
+test("proto3 runtime extractor isolates transitive webpack modules and handles tricky literals", () => {
+  const bundle = [
+    '(()=>{var t={',
+    '10:m=>m.exports=require("node:fs"),',
+    '99(m){throw new Error("unrelated startup code must not be extracted");},',
+    '20(m,e){e.makeProtoRuntime=(name)=>({syntax:name,msg:`tpl ${({a:"}"}).a}`,re:/[}/]/});},',
+    '30(m,e,r){"use strict";const a=r(20);e.proto3=(0,a.makeProtoRuntime)("proto3",()=>{});}',
+    '};throw new Error("bundle bootstrap must not be extracted");})();',
+  ].join("");
+  const runtime = extractProto3Runtime(bundle);
+  assert.equal(runtime.rootId, "30");
+  assert.equal(runtime.modules.length, 2);
+  const code = runtime.modules.join("\n");
+  assert.ok(!code.includes("unrelated startup code"));
+  assert.ok(!code.includes("bundle bootstrap"));
+  assert.ok(!code.includes("node:fs"));
+});
+
+test("proto3 runtime extractor validates webpack bundle format and dependencies", () => {
+  assert.throws(() => extractProto3Runtime("// not webpack"), /module table not found/);
+  assert.throws(() => extractProto3Runtime("(()=>{var t={1(m){"), /Unterminated/);
+  assert.throws(() => extractProto3Runtime("(()=>{var t={1(m){}};})();"), /runtime module not found/);
+  assert.throws(
+    () => extractProto3Runtime('(()=>{var t={1(m,e,r){const a=r(404);e.proto3=(0,a.makeProtoRuntime)("proto3",()=>{});}};})();'),
+    /dependency not found: 404/
+  );
 });

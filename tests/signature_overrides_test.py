@@ -246,6 +246,18 @@ class ScriptIntegrationTests(unittest.TestCase):
         cls.schema = subprocess.check_output([cls.node, "-e", script, str(app_root)], cwd=ROOT, text=True)
         cls.version = json.loads((app_root / "package.json").read_text())["version"]
         cls.runtime = app_root / "node_modules/@bufbuild/protobuf"
+        cls.bundled_extension_main = "module.exports = {};\n"
+        if not cls.runtime.is_dir():
+            runtime_script = (
+                "const fs = require('node:fs'), path = require('node:path');"
+                "const { extractProto3Runtime } = require('./schema.js');"
+                "const src = fs.readFileSync(path.join(process.argv[1], 'extensions/cursor-always-local/dist/main.js'), 'utf8');"
+                "const rt = extractProto3Runtime(src);"
+                "process.stdout.write(`(()=>{var t={${rt.modules.join(',')}};})();\\nmodule.exports = {};\\n`);"
+            )
+            cls.bundled_extension_main = subprocess.check_output(
+                [cls.node, "-e", runtime_script, str(app_root)], cwd=ROOT, text=True
+            )
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix=".signature-tests-", dir=ROOT)
@@ -257,13 +269,14 @@ class ScriptIntegrationTests(unittest.TestCase):
         workbench = app_root / "out/vs/workbench"
         workbench.mkdir(parents=True)
         (workbench / "workbench.glass.main.js").write_text(self.schema + "\n// " + helper.OVERRIDE_KEY)
-        runtime = app_root / "node_modules/@bufbuild/protobuf"
-        runtime.parent.mkdir(parents=True)
-        runtime.symlink_to(self.runtime, target_is_directory=True)
+        if self.runtime.is_dir():
+            runtime = app_root / "node_modules/@bufbuild/protobuf"
+            runtime.parent.mkdir(parents=True)
+            runtime.symlink_to(self.runtime, target_is_directory=True)
         (app_root / "package.json").write_text(json.dumps({"version": self.version}))
         source = app_root / "extensions/cursor-always-local"
         (source / "dist").mkdir(parents=True)
-        (source / "dist/main.js").write_text("module.exports = {};\n")
+        (source / "dist/main.js").write_text(self.bundled_extension_main)
         (source / "package.json").write_text(json.dumps({"name": "cursor-always-local", "publisher": "anysphere", "version": "0.0.1", "main": "./dist/main.js"}))
         with (self.app / "Contents/Info.plist").open("wb") as output:
             plistlib.dump({"CFBundleShortVersionString": self.version}, output)
