@@ -4,12 +4,28 @@
 # Runs with the Node.js bundled in Cursor.app.
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="${CURSOR_APP:-/Applications/Cursor.app}"
+CLI="$APP/Contents/Resources/app/bin/cursor"
+WORKBENCH="$APP/Contents/Resources/app/out/vs/workbench/workbench.glass.main.js"
+workspace=""
+if [ "${1:-}" = "--grok-build" ] && [ "$#" = 1 ]; then
+  exec node "$HERE/grok-build.js" install
+elif [ "${1:-}" = "--open" ] && [ "$#" -le 2 ]; then
+  if [ ! -x "$CLI" ] || [ ! -f "$WORKBENCH" ]; then
+    echo "当前 Cursor 缺少内置 Agents 工作台或命令行入口。" >&2
+    exit 1
+  fi
+  workspace="$(cd -- "${2:-$HERE}" && pwd -P)" || exit 1
+elif [ "$#" != 0 ]; then
+  echo "用法：./install.sh [--open [工作区目录] | --grok-build]" >&2
+  exit 1
+fi
+
 if [ ! -x "$APP/Contents/MacOS/Cursor" ]; then
   echo "找不到 $APP，可以用 CURSOR_APP=/path/to/Cursor.app ./install.sh 指定" >&2
   exit 1
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"
 PYTHON="$(command -v python3)" || { echo "需要 Python 3（仅使用标准库 sqlite3）。" >&2; exit 1; }
 
 ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Cursor" - "$APP" "$HERE/hook.js" "$PYTHON" "$HERE/signature-overrides.py" <<'EOF'
@@ -50,6 +66,7 @@ fs.rmSync(staging, { recursive: true, force: true });
 fs.cpSync(source, staging, { recursive: true });
 fs.mkdirSync(path.join(staging, path.dirname(hookMain)), { recursive: true });
 fs.copyFileSync(hook, path.join(staging, hookMain));
+fs.copyFileSync(path.join(path.dirname(hook), "models.js"), path.join(staging, path.dirname(hookMain), "models.js"));
 fs.writeFileSync(path.join(staging, path.dirname(hookMain), "available-models.js"), modelSchema);
 fs.writeFileSync(path.join(staging, "package.json"), JSON.stringify({ ...manifest, version, main: `./${hookMain}` }, null, 2));
 
@@ -98,6 +115,11 @@ EOF
 
 # The watcher uses the existing LaunchAgent; standalone installs also register it.
 if [ -z "${CURSOR_OPUS_HACK_WATCHER:-}" ]; then
+  # An early renderer request can finish before the extension registers.
+  # Only a manual install opts out. Background updates leave settings alone.
+  if [ -f "$WORKBENCH" ] && LC_ALL=C grep -Fq 'cursor.experimental.startupConnectTransport' "$WORKBENCH"; then
+    "$PYTHON" "$HERE/glass-startup.py" install
+  fi
   LABEL="com.yzs-lab.cursor-opus-hack"
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   LOG="$HOME/Library/Logs/cursor_opus_hack.log"
@@ -145,6 +167,15 @@ PLIST
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
   fi
   echo "已启用自动重装：Cursor 更新后会自动重新安装，日志在 $LOG"
+  if [ -n "$workspace" ]; then
+    # An empty --glass launch can open Molten instead. Supply a real folder
+    # to select the built-in Agents window and its extension host.
+    echo "正在用原版 Cursor 打开内置 Agents 窗口：$workspace"
+    exec "$CLI" --glass --new-window "$workspace"
+  fi
+  if [ -d "$APP/Contents/Resources/app/molten" ]; then
+    echo "如果空白 Grok Build 窗口里没有 Claude，完整退出后运行 ./install.sh --open [工作区目录]。"
+  fi
 fi
 
 echo "在 Cursor 里按 Cmd+Shift+P 执行 Developer: Reload Window（或重启 Cursor）后生效。"

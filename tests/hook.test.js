@@ -35,6 +35,7 @@ function harness({ fallbackSchema = Response } = {}) {
     require: (name) => {
       if (name === "vscode") return vscode;
       if (name === "path") return path;
+      if (name === "./models.js") return require("../models.js");
       if (name === "./available-models.js") {
         schemaLoads++;
         if (!fallbackSchema) throw new Error("Generated Cursor model schema unavailable");

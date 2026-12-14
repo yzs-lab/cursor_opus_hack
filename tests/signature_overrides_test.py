@@ -1,3 +1,4 @@
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -23,7 +24,7 @@ def database_path(home):
 def create_database(home, ids=None, targets=None, blob=False):
     database = database_path(home)
     database.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
         values = {"unrelated-setting": "unchanged"}
         if ids is not None:
@@ -216,7 +217,7 @@ class OverrideTests(unittest.TestCase):
             with self.subTest(key=key, value=value):
                 self.database.unlink()
                 self.database = create_database(self.home)
-                with sqlite3.connect(self.database) as connection:
+                with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.execute("INSERT INTO ItemTable VALUES (?, ?)", (key, value))
                 before = read_rows(self.database)
                 with self.assertRaises((RuntimeError, ValueError)):
@@ -309,6 +310,7 @@ class ScriptIntegrationTests(unittest.TestCase):
     def test_install_reinstall_and_uninstall_real_scripts_in_temporary_home(self):
         self.run_script("install.sh")
         self.assertTrue((self.target / "node_modules/hook/dist/main.js").is_file())
+        self.assertEqual((self.target / "node_modules/hook/dist/models.js").read_bytes(), (ROOT / "models.js").read_bytes())
         self.assertEqual(json.loads(read_rows(self.database)[helper.OVERRIDE_KEY]), ["other.extension", helper.EXTENSION_ID])
         original = self.registry.read_text()
         self.run_script("install.sh", running=True)
@@ -348,7 +350,7 @@ class ScriptIntegrationTests(unittest.TestCase):
 
     def test_watcher_checks_missing_override_and_repairs_only_when_cursor_is_closed(self):
         self.run_script("install.sh")
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DELETE FROM ItemTable WHERE key = ?", (helper.OVERRIDE_KEY,))
         before = self.registry.read_text()
         result = self.run_script("watch.sh", running=True)
@@ -360,6 +362,43 @@ class ScriptIntegrationTests(unittest.TestCase):
         ready = self.registry.read_text()
         self.run_script("watch.sh", running=True)
         self.assertEqual(self.registry.read_text(), ready)
+
+    def test_watcher_repairs_a_missing_shared_model_definition(self):
+        self.run_script("install.sh")
+        models = self.target / "node_modules/hook/dist/models.js"
+        models.unlink()
+        self.run_script("watch.sh", running=True)
+        self.assertEqual(models.read_bytes(), (ROOT / "models.js").read_bytes())
+
+    def test_original_agents_launch_and_transport_setting(self):
+        app_root = self.app / "Contents/Resources/app"
+        key = "cursor.experimental.startupConnectTransport"
+        with (app_root / "out/vs/workbench/workbench.glass.main.js").open("a") as handle:
+            handle.write("\n// " + key)
+        executable(app_root / "bin/cursor", '#!/bin/bash\nprintf "%s\\n" "$@" > "$HOME/args"\n')
+        args = self.home / "args"
+        workspace = self.sandbox / "workspace with spaces"
+        workspace.mkdir()
+        settings = self.home / "Library/Application Support/Cursor/User/settings.json"
+        settings.write_text('{"editor.fontSize": 14}')
+        self.run_script("install.sh")  # LaunchAgent sync
+        self.assertFalse(args.exists())
+        self.assertNotIn(key, json.loads(settings.read_text()))
+
+        def manual_install(*options):
+            env = dict(self.env, CURSOR_OPUS_HACK_WATCHER="")
+            subprocess.run(["/bin/bash", str(ROOT / "install.sh"), *options], env=env,
+                           check=True, capture_output=True, text=True, timeout=30)
+
+        manual_install()
+        self.assertIs(json.loads(settings.read_text())[key], False)
+        self.assertFalse(args.exists())
+        manual_install("--open", str(workspace))
+        self.assertEqual(args.read_text().splitlines(), ["--glass", "--new-window", str(workspace.resolve())])
+        manual_install("--open")
+        self.assertEqual(args.read_text().splitlines(), ["--glass", "--new-window", str(ROOT.resolve())])
+        self.run_script("uninstall.sh")
+        self.assertEqual(settings.read_text(), '{"editor.fontSize": 14}')
 
 
 if __name__ == "__main__":
